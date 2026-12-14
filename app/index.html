@@ -1,0 +1,89 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Market Regimes: HMM vs Clustering</title>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/plotly.js/2.35.2/plotly.min.js"></script>
+<style>
+  :root { --ink:#1F2430; --muted:#5B6475; --grid:#E3E7EE; --teal:#00798C; --orange:#D9822B; --red:#B3412E; --bg:#F6F7F9; }
+  * { box-sizing: border-box; }
+  body { margin:0; font-family: Calibri, "Segoe UI", Carlito, Arial, sans-serif; color:var(--ink); background:var(--bg); }
+  header { padding:14px 24px; background:#fff; border-bottom:1px solid var(--grid); } header h1 { font-size:20px; margin:0; } header .sub { color:var(--muted); font-size:13px; }
+  main { padding:18px 24px; max-width:1500px; margin:0 auto; display:grid; grid-template-columns: 310px minmax(0,1fr); gap:18px; }
+  .card { background:#fff; border:1px solid var(--grid); border-radius:10px; padding:14px 18px; margin-bottom:16px; }
+  h3 { font-size:15px; margin:0 0 10px; }
+  .ctl { margin-bottom:12px; } .ctl label { display:flex; justify-content:space-between; font-size:13px; } .ctl label b { color:var(--teal); }
+  .ctl input[type=range] { width:100%; accent-color: var(--teal); }
+  #meth button { font:inherit; font-size:13px; width:100%; text-align:left; padding:7px 10px; margin-bottom:6px; border-radius:6px; border:1px solid var(--teal); background:#fff; color:var(--teal); cursor:pointer; }
+  #meth button.on { background:var(--teal); color:#fff; }
+  table { width:100%; border-collapse:collapse; font-size:14px; } th, td { padding:6px 8px; border-bottom:1px solid var(--grid); text-align:right; } th:first-child, td:first-child { text-align:left; }
+  th { color:var(--muted); font-weight:600; } td.win { color:var(--teal); font-weight:700; }
+  .dot { display:inline-block; width:10px; height:10px; border-radius:50%; margin-right:6px; }
+  .note { color:var(--muted); font-size:12.5px; }
+  @media (max-width: 1100px) { main { grid-template-columns: 1fr; } }
+</style>
+</head>
+<body>
+<header><h1>Is the market in a bull, bear or crisis regime?</h1>
+<div class="sub">S&amp;P 500 (SPY), 2010-2026, out of sample: every model is refit each January on past data only and applied day by day. Choose a method and how much to hold in each regime.</div></header>
+<main>
+  <div>
+    <div class="card"><h3>Method</h3><div id="meth"></div></div>
+    <div class="card"><h3>Share of the portfolio in SPY, by regime</h3>
+      <div class="ctl"><label><span><span class="dot" style="background:#00798C"></span>Bull</span><b id="v0"></b></label><input type="range" id="a0" min="0" max="1" step="0.05" value="1"></div>
+      <div class="ctl"><label><span><span class="dot" style="background:#D9822B"></span>Bear</span><b id="v1"></b></label><input type="range" id="a1" min="0" max="1" step="0.05" value="0.5"></div>
+      <div class="ctl"><label><span><span class="dot" style="background:#B3412E"></span>Crisis</span><b id="v2"></b></label><input type="range" id="a2" min="0" max="1" step="0.05" value="0"></div>
+      <div class="ctl"><label>Cost per change in weight<b id="vc"></b></label><input type="range" id="cost" min="0" max="0.003" step="0.0001" value="0.0005"></div>
+      <div class="note">The weight for tomorrow is set from today's regime. The rest sits in cash earning zero.</div>
+    </div>
+  </div>
+  <div>
+    <div class="card"><h3>Strategy vs buy and hold</h3><table id="tbl"></table></div>
+    <div class="card"><h3 id="ptitle"></h3><div id="price" style="height:330px"></div></div>
+    <div class="card"><h3>Growth of 1 (log scale)</h3><div id="eq" style="height:300px"></div></div>
+    <div class="note">Data: SPY dividend-adjusted closes from Yahoo Finance. Bull, Bear and Crisis are the low, middle and high volatility states of each model. Not investment advice.</div>
+  </div>
+</main>
+<script>/*ENGINE_JS*/</script>
+<script>
+const D = /*DATA*/null;
+const INK = "#1F2430", GRID = "#E3E7EE", RC = ["#00798C", "#D9822B", "#B3412E"], NAMES = ["Bull", "Bear", "Crisis"];
+const font = { family: "Calibri, Carlito, Arial", size: 13, color: INK };
+const METH = { hmm: "Gaussian HMM", km: "k-means on return, volatility, drawdown", wk: "Wasserstein k-means" };
+const oos = D.dates.map((s, i) => +s.slice(0, 4) >= D.first_oos ? i : -1).filter(i => i >= 0);
+const X = oos.map(i => D.dates[i]), P = oos.map(i => D.close[i]), RS = oos.map(i => Math.expm1(D.r[i]));
+const CACHE = {}; for (const m of Object.keys(METH)) CACHE[m] = RG.regimes(D, m);
+let cur = "hmm";
+const pct = (x, d = 1) => (x * 100).toFixed(d) + "%";
+function render() {
+  document.getElementById("meth").innerHTML = Object.entries(METH).map(([k, v]) => `<button data-m="${k}" class="${k === cur ? "on" : ""}">${v}</button>`).join("");
+  document.querySelectorAll("#meth button").forEach(b => b.onclick = () => { cur = b.dataset.m; render(); });
+  const al = [0, 1, 2].map(i => +document.getElementById("a" + i).value), cost = +document.getElementById("cost").value;
+  al.forEach((v, i) => document.getElementById("v" + i).textContent = pct(v, 0));
+  document.getElementById("vc").textContent = (cost * 1e4).toFixed(0) + " bp";
+  const g = CACHE[cur].regime, st = RG.backtest(RS, g, al, cost), bh = RG.backtest(RS, g.map(() => 0), [1, 1, 1], cost);
+  const s1 = RG.stats(st.eq, st.ws), s0 = RG.stats(bh.eq, bh.ws);
+  const rows = [["Annual return (CAGR)", "cagr", 1, 1], ["Volatility", "vol", 1, -1], ["Sharpe ratio (cash at 0)", "sharpe", 0, 1], ["Maximum drawdown", "max_dd", 1, 1],
+    ["Calmar ratio", "calmar", 0, 1], ["Average share in SPY", "avg_weight", 1, 0], ["Weight changes per year", "switches_per_year", 0, 0]];
+  document.getElementById("tbl").innerHTML = `<tr><th></th><th>${METH[cur]}</th><th>Buy and hold</th></tr>` + rows.map(([l, k, isPct, better]) => {
+    const f = v => v === null ? "n/a" : isPct ? pct(v) : v.toFixed(2);
+    const w = better === 0 ? "" : (better * s1[k] > better * s0[k] ? "win" : "");
+    return `<tr><td>${l}</td><td class="${w}" id="s_${k}">${f(s1[k])}</td><td>${f(s0[k])}</td></tr>`;
+  }).join("");
+  const share = [0, 1, 2].map(k => g.filter(v => v === k).length / g.length);
+  document.getElementById("ptitle").textContent = `SPY by regime, ${METH[cur]}: ` + NAMES.map((n, k) => `${n} ${pct(share[k], 0)} of days`).join(", ");
+  const tr = [{ x: X, y: P, mode: "lines", line: { color: GRID, width: 1 }, hoverinfo: "skip", showlegend: false }];
+  for (let k = 0; k < 3; k++) {
+    const xs = [], ys = []; g.forEach((v, i) => { if (v === k) { xs.push(X[i]); ys.push(P[i]); } });
+    tr.push({ x: xs, y: ys, mode: "markers", marker: { size: 3, color: RC[k] }, name: NAMES[k], type: "scattergl" });
+  }
+  Plotly.react("price", tr, { margin: { l: 50, r: 10, t: 10, b: 30 }, font, yaxis: { type: "log", gridcolor: GRID }, xaxis: { gridcolor: GRID }, legend: { orientation: "h", y: 1.1 } }, { displayModeBar: false, responsive: true });
+  Plotly.react("eq", [{ x: X, y: bh.eq, name: "Buy and hold", line: { color: INK, width: 2 } }, { x: X, y: st.eq, name: METH[cur], line: { color: RC[0], width: 2 } }],
+    { margin: { l: 50, r: 10, t: 10, b: 30 }, font, yaxis: { type: "log", gridcolor: GRID }, xaxis: { gridcolor: GRID }, legend: { orientation: "h", y: 1.12 } }, { displayModeBar: false, responsive: true });
+}
+["a0", "a1", "a2", "cost"].forEach(id => document.getElementById(id).addEventListener("input", render));
+render();
+</script>
+</body>
+</html>
